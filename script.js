@@ -39,6 +39,8 @@ if (CONFIG.playlistUrl) {
 
 /* ===== Música (YouTube oculto + reproductor propio) ===== */
 let yt, ticker, ready = false, wantPlay = false;
+let userPaused = false;     // true = la persona pausó a propósito con el botón de pausa (entonces NO se reanuda sola)
+let needResume = false;     // true = al volver, el celular no dejó arrancar sola: arranca con el próximo toque
 const playBtn = $('btn-play'), bar = $('progress');
 
 const tag = document.createElement('script');
@@ -54,6 +56,7 @@ window.onYouTubeIframeAPIReady = () => {
       onStateChange: e => {
         const playing = e.data === YT.PlayerState.PLAYING;
         playBtn.classList.toggle('playing', playing);
+        if (playing) needResume = false;
         clearInterval(ticker);
         if (playing) ticker = setInterval(() => {
           bar.value = (yt.getCurrentTime() / yt.getDuration()) * 100 || 0;
@@ -63,12 +66,49 @@ window.onYouTubeIframeAPIReady = () => {
   });
 };
 const isPlaying = () => ready && yt.getPlayerState() === 1;
-playBtn.onclick = () => ready && (isPlaying() ? yt.pauseVideo() : yt.playVideo());
+playBtn.onclick = () => {
+  if (!ready) return;
+  if (isPlaying()) { userPaused = true; yt.pauseVideo(); }
+  else { userPaused = false; yt.playVideo(); }
+};
 bar.oninput = () => ready && yt.seekTo(yt.getDuration() * bar.value / 100, true);
-$('btn-prev').onclick = $('btn-next').onclick = () => ready && (yt.seekTo(0, true), yt.playVideo());
+$('btn-prev').onclick = $('btn-next').onclick = () => { if (!ready) return; userPaused = false; yt.seekTo(0, true); yt.playVideo(); };
 $('btn-repeat').onclick = e => e.currentTarget.classList.toggle('on');
 $('btn-shuffle').onclick = e => e.currentTarget.classList.toggle('on');
 $('yt-player').style.cssText = 'position:fixed;left:-9999px;width:1px;height:1px';
+
+/* ===== Salir de la invitación (Ubicación, Playlist, Álbum, Confirmar) =====
+   Al tocar uno de esos botones la música se PAUSA, y al volver a la invitación SIGUE SONANDO SOLA,
+   sin tener que tocar play. Si la persona había pausado a propósito, no se reanuda. */
+function pauseForLeaving() { if (ready && isPlaying()) yt.pauseVideo(); }
+
+function resumeMusic() {
+  if (!ready || !wantPlay || userPaused || isPlaying()) return;
+  yt.playVideo();
+  needResume = true;        // si el celular lo bloquea, arranca con el próximo toque en cualquier parte
+}
+
+// 1) al tocar un botón que abre otra pantalla/app: se pausa enseguida
+document.querySelectorAll('a.btn[target="_blank"]').forEach(a => a.addEventListener('click', () => {
+  pauseForLeaving();
+  setTimeout(() => { if (!document.hidden) resumeMusic(); }, 2500);   // por si el link se abrió en segundo plano y nunca se fue de la pantalla
+}));
+
+// 2) al irse de la invitación (cambiar de app/pestaña) se pausa; al volver, sigue sola
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) pauseForLeaving();
+  else setTimeout(resumeMusic, 300);
+});
+window.addEventListener('pagehide', pauseForLeaving);
+window.addEventListener('pageshow', () => setTimeout(resumeMusic, 300));
+window.addEventListener('focus', () => setTimeout(resumeMusic, 300));
+
+// 3) respaldo: si el celular no dejó arrancar sola, arranca con el próximo toque (menos en los controles del reproductor)
+['touchend', 'click'].forEach(ev => document.addEventListener(ev, e => {
+  if (!needResume || (e.target.closest && e.target.closest('.controls'))) return;
+  needResume = false;
+  if (!userPaused && !isPlaying()) yt.playVideo();
+}, { passive: true }));
 
 /* ===== Abrir sobre: tocar el sello -> se rompe, se abre la solapa, sube la carta, entra la invitación ===== */
 $('open-btn').addEventListener('click', function () {
